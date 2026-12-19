@@ -21,6 +21,7 @@ import (
 	"github.com/juanmonsalveg/homelab-go/config"
 	"github.com/juanmonsalveg/homelab-go/health"
 	"github.com/juanmonsalveg/homelab-go/httpx"
+	"github.com/juanmonsalveg/homelab-go/version"
 )
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -268,6 +269,9 @@ func TestAPIRoutes(t *testing.T) {
 		{"HEAD who I am", http.MethodHead, "/api/me", http.StatusOK, ""},
 		{"other methods on /api/me", http.MethodPatch, "/api/me", http.StatusMethodNotAllowed, "GET, HEAD"},
 		{"nothing under /api/me", http.MethodGet, "/api/me/lists", http.StatusNotFound, ""},
+		{"which build", http.MethodGet, "/api/version", http.StatusOK, ""},
+		{"HEAD which build", http.MethodHead, "/api/version", http.StatusOK, ""},
+		{"other methods on /api/version", http.MethodPost, "/api/version", http.StatusMethodNotAllowed, "GET, HEAD"},
 		{"unknown path under an item", http.MethodGet, item + "/nope", http.StatusNotFound, ""},
 		{"/api/items/ isn't an item", http.MethodGet, "/api/items/", http.StatusNotFound, ""},
 		{"unknown API path", http.MethodGet, "/api/nope", http.StatusNotFound, ""},
@@ -520,5 +524,27 @@ func TestListenAndServeAddressInUse(t *testing.T) {
 	s := New(ln.Addr().(*net.TCPAddr).Port, http.NotFoundHandler(), discardLogger())
 	if err := s.ListenAndServe(t.Context()); err == nil || !strings.Contains(err.Error(), "listen on 0.0.0.0:") {
 		t.Errorf("ListenAndServe() = %v, want a listen error", err)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	h := NewHandler(Deps{
+		Logger: discardLogger(), DB: fakeDB{}, Users: &fakeUsers{}, AppURL: testAppURL,
+		Version: version.Info{App: "app", Revision: "0123abc", HomelabGo: "v0.2.0", Go: "go1.27.4"},
+	}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/version", nil)
+	req.Header.Set("Remote-User", "ana")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if want := `{"app":"app","revision":"0123abc","homelabGo":"v0.2.0","go":"go1.27.4"}` + "\n"; rec.Code != http.StatusOK || rec.Body.String() != want {
+		t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body, want)
+	}
+
+	// Like every route but /healthz, it needs a login.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/version", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("without Remote-User: status = %d, want 401", rec.Code)
 	}
 }

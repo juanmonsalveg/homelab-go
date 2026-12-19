@@ -25,6 +25,7 @@ import (
 	"github.com/juanmonsalveg/homelab-go/config"
 	"github.com/juanmonsalveg/homelab-go/database"
 	"github.com/juanmonsalveg/homelab-go/server"
+	"github.com/juanmonsalveg/homelab-go/version"
 )
 
 // Spec is what an app tells Main about itself.
@@ -40,7 +41,7 @@ type Spec struct {
 	// Users returns the store auth records users in, on the app's pool. Required.
 	Users func(pool *pgxpool.Pool) auth.UserStore
 	// Routes registers the app's own routes. Every one runs behind auth and CSRF, next to GET
-	// /api/me, GET /api/users, the JSON 404 for other /api paths and the SPA, which an app doesn't
+	// /api/me, GET /api/users, GET /api/version, the JSON 404 for other /api paths and the SPA, which an app doesn't
 	// register itself (server.NewHandler). nil means the app has no routes of its own yet.
 	Routes func(mux *http.ServeMux, d Deps)
 	// ContentSecurityPolicy replaces server.DefaultContentSecurityPolicy when it isn't empty.
@@ -134,7 +135,9 @@ func serve(ctx context.Context, spec Spec, getenv func(string) string, stderr io
 	ctx, stop := notifyContext(ctx)
 	defer stop()
 
-	logger.Info("starting", slog.String("app", spec.Name), slog.String("env", string(cfg.Env)), slog.String("app_url", cfg.AppURL))
+	build := version.Read(spec.Name)
+	logger.Info("starting", slog.String("app", spec.Name), slog.String("revision", build.Revision),
+		slog.String("env", string(cfg.Env)), slog.String("app_url", cfg.AppURL))
 	if cfg.DevUser != nil {
 		logger.Warn("development login fallback active: requests without Remote-User run as DEV_REMOTE_USER",
 			slog.String("user", cfg.DevUser.Username))
@@ -164,6 +167,7 @@ func serve(ctx context.Context, spec Spec, getenv func(string) string, stderr io
 		DevUser:               cfg.DevUser,
 		Web:                   spec.Web,
 		ContentSecurityPolicy: spec.ContentSecurityPolicy,
+		Version:               build,
 	}, routes)
 	srv := server.New(cfg.Port, handler, logger)
 	err = srv.ListenAndServe(ctx)

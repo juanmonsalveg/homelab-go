@@ -21,6 +21,7 @@ Its frontend counterpart is the npm package [`@juanchomogi/homelab-ui`](https://
 | `httpx`           | Helpers for the app's handlers: JSON responses and errors, request bodies, 405s, log fields                                                                           |
 | `health`          | `/healthz`                                                                                                                                                            |
 | `spa`             | Serving the app's Vite build: the `index.html` fallback, cache headers and MIME types                                                                                 |
+| `version`         | Which build is running, for `GET /api/version`: the git commit the linker stamps, this module's version and Go's                                                      |
 
 What stays in each app: its migrations and sqlc queries (the users table included, since each app has its own database), the `go:embed` of its migrations and its frontend, its route table and its handlers.
 
@@ -78,7 +79,7 @@ Taking `routes`'s stores as parameters, rather than building them from `d.Pool` 
   - `Routes` registers the app's routes (§6). It may be nil.
   - `ContentSecurityPolicy` replaces the default policy (§6). Leave it empty.
 - **`Deps`**, what `Routes` gets: the app's `*pgxpool.Pool`, the logger and the loaded `config.Base`.
-- **What every app serves without registering it:** `/healthz`, `GET /api/me`, `GET /api/users`, a JSON 404 for any other `/api` path and the SPA on `/`. An app that registers one of these patterns panics at startup (`http.ServeMux` refuses a conflict).
+- **What every app serves without registering it:** `/healthz`, `GET /api/me`, `GET /api/users`, `GET /api/version` (§12), a JSON 404 for any other `/api` path and the SPA on `/`. An app that registers one of these patterns panics at startup (`http.ServeMux` refuses a conflict).
 
 ## 3. Configuration
 
@@ -188,7 +189,7 @@ The app has no login of its own. Authelia logs people in, through Traefik's forw
   - `Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` (`server.DefaultContentSecurityPolicy`)
 
   `style-src` allows inline styles for the `<style>` tags Mantine renders at runtime. Scripts have no directive of their own, so they stay at `default-src 'self'`, and a test checks that `'unsafe-inline'` appears only in `style-src`. `frame-ancestors 'none'` also blocks clickjacking from other `*.lab` sites. An app replaces the policy with `Spec.ContentSecurityPolicy` only when something actually breaks.
-- **The routes the module adds:** `GET /api/me` and `GET /api/users` (§5), each with a JSON 405 and `Allow: GET, HEAD` for other methods; a JSON `404 {"error":{"code":"not_found","message":"No such API route"}}` for any other path under `/api` (and `/api` itself, which `ServeMux` would otherwise redirect), so an API typo never gets the SPA's HTML; and the SPA on `/` (§9), which needs a login like everything else.
+- **The routes the module adds:** `GET /api/me` and `GET /api/users` (§5), and `GET /api/version` (§12), each with a JSON 405 and `Allow: GET, HEAD` for other methods; a JSON `404 {"error":{"code":"not_found","message":"No such API route"}}` for any other path under `/api` (and `/api` itself, which `ServeMux` would otherwise redirect), so an API typo never gets the SPA's HTML; and the SPA on `/` (§9), which needs a login like everything else.
 - **The app's routes** use method patterns (`GET /api/lists`, `PATCH /api/lists/{id}`), which also match `HEAD` for a `GET`. Mount `httpx.MethodNotAllowed("GET, HEAD, POST")` on the same path without a method, so other methods get the API's error shape and an `Allow` header instead of net/http's plain-text 405.
 - **Behind the proxy:** never build a URL from `r.Host` (use `APP_URL`), use `X-Forwarded-*` headers only for logging, and set no cookies. If an app ever does, they must be `Secure; HttpOnly; SameSite=Lax`.
 
@@ -214,7 +215,7 @@ The app has no login of its own. Authelia logs people in, through Traefik's forw
 - **Listening:** plain HTTP on `0.0.0.0:$PORT`. Traefik handles TLS, and binding `127.0.0.1` instead would make it answer 502.
 - **Timeouts:** `ReadHeaderTimeout 5s`, `ReadTimeout 15s`, `WriteTimeout 30s`, `IdleTimeout 120s`.
 - **Shutdown:** on `SIGTERM` (`docker stop`) or `SIGINT` (Ctrl-C), stop accepting connections and wait for in-flight requests for at most 8 s, then close the pool. Docker kills at 10 s. Requests still running after 8 s have their connections closed. Once the signal arrives the default handlers come back, so a second Ctrl-C exits at once.
-- **Logging:** stdout and stderr only. JSON in production, read with `docker compose logs`, and text with `APP_ENV=development`. Startup logs the app's name, mode and `APP_URL`, and a warning while the dev login fallback is active.
+- **Logging:** stdout and stderr only. JSON in production, read with `docker compose logs`, and text with `APP_ENV=development`. Startup logs the app's name, its revision (§12), mode and `APP_URL`, and a warning while the dev login fallback is active.
 
 ## 9. Serving the SPA
 
@@ -255,3 +256,24 @@ Which files the service worker precaches and caches is the frontend's business, 
 - **Releasing:** once CI passes on `main`, `git tag v0.2.0 && git push origin v0.2.0`. That's all a Go module needs: the Go proxy fetches the tag the first time someone asks for it, and `GOPROXY=https://proxy.golang.org go list -m github.com/juanmonsalveg/homelab-go@v0.2.0` asks right away. The proxy and the checksum database keep a version forever, so **never move or reuse a tag**. A broken release is fixed by the next patch, and marked with a `retract` directive in `go.mod` if apps must not pick it.
 - **Code comments** cite this file's sections as `README.md §N`.
 - **License:** MIT.
+
+## 12. Which build is running
+
+`GET /api/version`, behind the login like every route but `/healthz`, says which build of the app is running:
+
+```json
+{"app":"todo","revision":"7ca5d05f...","homelabGo":"v0.1.2","go":"go1.27.4"}
+```
+
+- **`revision`** is the git commit the binary was built from. An app's image builds without `.git` (it's in `.dockerignore`), so Go can't stamp it there; the Dockerfile takes it as a build arg and hands it to the linker:
+
+  ```dockerfile
+  ARG GIT_SHA
+  RUN go build -ldflags="-s -w -X github.com/juanmonsalveg/homelab-go/version.revision=${GIT_SHA}" ...
+  ```
+
+  and the compose file passes it on (`build: { context: ., args: { GIT_SHA: "${GIT_SHA:-}" } }`), so the deploy builds with `GIT_SHA=$(git rev-parse HEAD) docker compose up -d --build`. Without the linker's value, a binary built inside a git checkout (`go build`, `make build`) reports the commit Go stamps itself, with `-dirty` when the checkout had changes. When neither is there, it's `null`.
+- **`homelabGo`** is this module's version from the binary's build info: `(devel)` from a `go.work` or a local `replace`, `null` when unknown.
+- **`go`** is the Go version it was built with.
+- The startup log line has the revision too, so `docker compose logs` shows which build started.
+- `version.revision` is the module's one package-level variable, an exception to "no package-level mutable state": only the linker writes it, never the program.

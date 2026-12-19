@@ -19,6 +19,7 @@ import (
 	"github.com/juanmonsalveg/homelab-go/health"
 	"github.com/juanmonsalveg/homelab-go/httpx"
 	"github.com/juanmonsalveg/homelab-go/spa"
+	"github.com/juanmonsalveg/homelab-go/version"
 )
 
 const (
@@ -48,13 +49,15 @@ type Deps struct {
 	Web fs.FS
 	// ContentSecurityPolicy replaces DefaultContentSecurityPolicy when it isn't empty.
 	ContentSecurityPolicy string
+	// Version is what GET /api/version answers: which build is running (version.Read).
+	Version version.Info
 }
 
 // NewHandler builds the app's handler. Outermost first: request log, recover, security headers,
 // /healthz, auth, CSRF, then the routes (README.md §6).
 //
 // routes registers the app's own routes, which all run behind auth and CSRF. They go on the same
-// mux as GET /api/me, GET /api/users, the JSON 404 for any other /api path and the SPA on /, so an
+// mux as GET /api/me, GET /api/users, GET /api/version, the JSON 404 for any other /api path and the SPA on /, so an
 // app must not register those patterns itself (ServeMux panics on a conflict). routes may be nil.
 func NewHandler(d Deps, routes func(mux *http.ServeMux)) http.Handler {
 	// Every route except /healthz requires a logged-in user.
@@ -63,6 +66,8 @@ func NewHandler(d Deps, routes func(mux *http.ServeMux)) http.Handler {
 	app.Handle("/api/me", httpx.MethodNotAllowed("GET, HEAD"))
 	app.Handle("GET /api/users", auth.UsersHandler(d.Users, d.Logger))
 	app.Handle("/api/users", httpx.MethodNotAllowed("GET, HEAD"))
+	app.Handle("GET /api/version", version.Handler(d.Version, d.Logger))
+	app.Handle("/api/version", httpx.MethodNotAllowed("GET, HEAD"))
 	// Unknown API paths get a JSON 404 rather than the SPA. "/api" is registered too, or ServeMux
 	// would redirect it to "/api/".
 	apiNotFound := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
